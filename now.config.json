@@ -1,0 +1,6 @@
+{
+  "scope": "x_snc_isp_hardware",
+  "scopeId": "b8823fe43b807210df71cdc964e45a91",
+  "name": "Isp Hardware",
+  "tsconfigPath": "./src/server/tsconfig.json"
+}
