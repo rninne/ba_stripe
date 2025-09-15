@@ -1,14 +1,17 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
+import { EmbeddedCheckoutProvider, EmbeddedCheckout } from '@stripe/react-stripe-js';
+import { getStripe } from '../utils/stripe.js';
 
 export default function Checkout({ cart, total, service, onSuccess, onCancel }) {
   const [customerInfo, setCustomerInfo] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    address: ''
+    name: 'P. Sherman',
+    email: 'p.sherman@disney.pixar',
+    phone: '0123456789',
+    address: '42 Wallaby Way, Sydney 2000'
   });
-  const [processing, setProcessing] = useState(false);
   const [errors, setErrors] = useState({});
+  const [step, setStep] = useState('customer-info'); // 'customer-info' or 'payment'
+  const [stripePromise, setStripePromise] = useState(null);
 
   const validateForm = () => {
     const newErrors = {};
@@ -33,56 +36,215 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
     }
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    
+  const fetchClientSecret = useCallback(async () => {
+    try {
+      // Build session data
+      const sessionData = {
+        line_items: service.buildStripeLineItems(cart),
+        return_url: service.buildReturnUrl(),
+        customer_email: customerInfo.email,
+        metadata: {
+          customer_info: JSON.stringify(customerInfo),
+          cart_items: JSON.stringify(cart),
+          create_request: 'true'
+        }
+      };
+
+      // Create checkout session
+      const { result } = await service.createCheckoutSession(sessionData);
+      return result.clientSecret;
+
+    } catch (error) {
+      console.error('Error creating checkout session:', error);
+      setErrors({ submit: error.message });
+      throw error;
+    }
+  }, [cart, customerInfo, service]);
+
+  const options = {fetchClientSecret};
+
+  const handleContinueToPayment = async () => {
     if (!validateForm()) return;
     
-    setProcessing(true);
-    
     try {
-      // Simulate Stripe payment processing
-      const paymentResult = await service.processPayment({
-        amount: total * 100, // Stripe expects cents
-        currency: 'usd'
-      });
-      
-      if (paymentResult.success) {
-        // Create service request
-        const orderData = {
-          customer_info: customerInfo,
-          items: cart,
-          total: total,
-          payment_intent_id: paymentResult.payment_intent_id
-        };
-        
-        const serviceRequest = await service.createServiceRequest(orderData);
-        
-        onSuccess({
-          ...orderData,
-          request_number: serviceRequest.number || 'REQ' + Date.now()
-        });
-      }
+      // Initialize Stripe
+      const stripe = await getStripe(service);
+      setStripePromise(stripe);
+      setStep('payment');
     } catch (error) {
-      console.error('Checkout error:', error);
-      setErrors({ submit: 'Payment processing failed. Please try again.' });
-    } finally {
-      setProcessing(false);
+      setErrors({ submit: error.message });
     }
   };
 
+  if (step === 'payment' && stripePromise) {
+    return (
+      <div className="checkout-container">
+        <div className="checkout-header">
+          <h2>Complete Payment</h2>
+          <button onClick={() => setStep('customer-info')} className="back-btn">← Back to Customer Info</button>
+        </div>
+
+        <div className="payment-content">
+          <div className="customer-summary">
+            <h3>Order Summary</h3>
+            <div className="customer-details">
+              <p><strong>Customer:</strong> {customerInfo.name}</p>
+              <p><strong>Email:</strong> {customerInfo.email}</p>
+              <p><strong>Phone:</strong> {customerInfo.phone}</p>
+            </div>
+            
+            <div className="order-items">
+              {cart.map(item => (
+                <div key={item.sys_id} className="order-item">
+                  <span className="item-name">{item.name}</span>
+                  <span className="item-quantity">Qty: {item.quantity}</span>
+                  <span className="item-price">${(parseFloat(item.price) * item.quantity).toFixed(2)}</span>
+                </div>
+              ))}
+            </div>
+            
+            <div className="order-total">
+              <strong>Total: ${total.toFixed(2)}</strong>
+            </div>
+          </div>
+
+          <div className="embedded-checkout">
+            <EmbeddedCheckoutProvider
+              stripe={stripePromise}
+              options={options}
+            >
+              <EmbeddedCheckout />
+            </EmbeddedCheckoutProvider>
+          </div>
+        </div>
+
+        <style jsx>{`
+          .checkout-container {
+            max-width: 1200px;
+            margin: 0 auto;
+          }
+
+          .checkout-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 2rem;
+            padding-bottom: 1rem;
+            border-bottom: 2px solid #e9ecef;
+          }
+
+          .checkout-header h2 {
+            color: #2c3e50;
+            margin: 0;
+          }
+
+          .back-btn {
+            background: #6c757d;
+            color: white;
+            border: none;
+            padding: 0.5rem 1rem;
+            border-radius: 5px;
+            cursor: pointer;
+          }
+
+          .payment-content {
+            display: grid;
+            grid-template-columns: 400px 1fr;
+            gap: 2rem;
+          }
+
+          .customer-summary {
+            background: white;
+            padding: 2rem;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            height: fit-content;
+          }
+
+          .customer-summary h3 {
+            margin: 0 0 1.5rem 0;
+            color: #2c3e50;
+          }
+
+          .customer-details p {
+            margin: 0.5rem 0;
+            color: #495057;
+          }
+
+          .order-items {
+            margin: 1.5rem 0;
+            padding-top: 1rem;
+            border-top: 1px solid #e9ecef;
+          }
+
+          .order-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.5rem 0;
+            border-bottom: 1px solid #f8f9fa;
+          }
+
+          .item-name {
+            font-weight: 600;
+            color: #2c3e50;
+            flex: 1;
+          }
+
+          .item-quantity {
+            color: #6c757d;
+            margin: 0 1rem;
+          }
+
+          .item-price {
+            font-weight: 600;
+            color: #28a745;
+          }
+
+          .order-total {
+            margin-top: 1rem;
+            padding-top: 1rem;
+            border-top: 2px solid #e9ecef;
+            font-size: 1.2rem;
+            color: #2c3e50;
+          }
+
+          .embedded-checkout {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            overflow: hidden;
+          }
+
+          @media (max-width: 768px) {
+            .payment-content {
+              grid-template-columns: 1fr;
+            }
+            
+            .checkout-header {
+              flex-direction: column;
+              gap: 1rem;
+              text-align: center;
+            }
+          }
+        `}</style>
+      </div>
+    );
+  }
+
+  // Customer information form
   return (
     <div className="checkout-container">
       <div className="checkout-header">
-        <h2>Checkout</h2>
+        <h2>Customer Information</h2>
         <button onClick={onCancel} className="back-btn">← Back to Cart</button>
       </div>
 
       <div className="checkout-content">
         <div className="customer-form">
-          <h3>Customer Information</h3>
+          <h3>Enter Your Details</h3>
           
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={(e) => { e.preventDefault(); handleContinueToPayment(); }}>
             <div className="form-group">
               <label htmlFor="name">Full Name *</label>
               <input
@@ -91,7 +253,6 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
                 value={customerInfo.name}
                 onChange={(e) => handleInputChange('name', e.target.value)}
                 className={errors.name ? 'error' : ''}
-                disabled={processing}
               />
               {errors.name && <span className="error-message">{errors.name}</span>}
             </div>
@@ -104,7 +265,6 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
                 value={customerInfo.email}
                 onChange={(e) => handleInputChange('email', e.target.value)}
                 className={errors.email ? 'error' : ''}
-                disabled={processing}
               />
               {errors.email && <span className="error-message">{errors.email}</span>}
             </div>
@@ -117,7 +277,6 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
                 value={customerInfo.phone}
                 onChange={(e) => handleInputChange('phone', e.target.value)}
                 className={errors.phone ? 'error' : ''}
-                disabled={processing}
               />
               {errors.phone && <span className="error-message">{errors.phone}</span>}
             </div>
@@ -130,7 +289,6 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
                 value={customerInfo.address}
                 onChange={(e) => handleInputChange('address', e.target.value)}
                 className={errors.address ? 'error' : ''}
-                disabled={processing}
                 placeholder="Enter your complete service address where equipment will be delivered/installed"
               />
               {errors.address && <span className="error-message">{errors.address}</span>}
@@ -140,12 +298,8 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
               <div className="submit-error">{errors.submit}</div>
             )}
 
-            <button 
-              type="submit" 
-              className="place-order-btn"
-              disabled={processing}
-            >
-              {processing ? 'Processing Payment...' : `Place Order - $${total.toFixed(2)}`}
+            <button type="submit" className="continue-btn">
+              Continue to Payment - ${total.toFixed(2)}
             </button>
           </form>
         </div>
@@ -175,11 +329,11 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
           </div>
 
           <div className="payment-info">
-            <h4>Payment Information</h4>
-            <p>This is a demo implementation. In production, Stripe payment form would appear here.</p>
-            <div className="demo-card">
-              <div className="card-info">Demo Credit Card</div>
-              <div className="card-number">**** **** **** 4242</div>
+            <h4>Secure Payment</h4>
+            <p>Your payment information is processed securely by Stripe. We never store your payment details.</p>
+            <div className="security-badges">
+              <span className="badge">🔒 SSL Encrypted</span>
+              <span className="badge">💳 PCI Compliant</span>
             </div>
           </div>
         </div>
@@ -277,8 +431,8 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
           border: 1px solid #f5c6cb;
         }
 
-        .place-order-btn {
-          background: linear-gradient(135deg, #28a745 0%, #20c997 100%);
+        .continue-btn {
+          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
           color: white;
           border: none;
           padding: 1rem 2rem;
@@ -290,14 +444,9 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
           transition: all 0.3s ease;
         }
 
-        .place-order-btn:disabled {
-          opacity: 0.6;
-          cursor: not-allowed;
-        }
-
-        .place-order-btn:not(:disabled):hover {
+        .continue-btn:hover {
           transform: translateY(-2px);
-          box-shadow: 0 4px 12px rgba(40, 167, 69, 0.3);
+          box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
         }
 
         .summary-items {
@@ -359,26 +508,22 @@ export default function Checkout({ cart, total, service, onSuccess, onCancel }) 
 
         .payment-info p {
           color: #6c757d;
-          font-style: italic;
           margin-bottom: 1rem;
+          line-height: 1.5;
         }
 
-        .demo-card {
+        .security-badges {
+          display: flex;
+          gap: 1rem;
+        }
+
+        .badge {
           background: #f8f9fa;
-          padding: 1rem;
-          border-radius: 8px;
-          border: 1px solid #e9ecef;
-        }
-
-        .card-info {
-          font-weight: 600;
+          padding: 0.5rem 1rem;
+          border-radius: 20px;
+          font-size: 0.875rem;
           color: #495057;
-        }
-
-        .card-number {
-          color: #6c757d;
-          font-family: monospace;
-          margin-top: 0.25rem;
+          border: 1px solid #e9ecef;
         }
 
         @media (max-width: 768px) {

@@ -1,7 +1,12 @@
 export class HardwareService {
   constructor() {
     this.catalogTable = "x_snc_isp_hardware_catalog";
-    this.requestTable = "sc_request";
+    this.checkoutApiBase = "/api/x_snc_isp_hardware/isp_hardware_checkout";
+  }
+
+  // Stripe publishable key - replace with your actual test key
+  getStripePublishableKey() {
+    return 'pk_test_51S7Pc33JUtY4pJz9muj0Dg0vdQzdOqRXV4NHDHVjqoyuRVGaLNct0OULG14KjRyN2iodb5eVenM0hjmR6EfajPIw00SZ3jWpnk';
   }
 
   async getCatalog() {
@@ -25,72 +30,81 @@ export class HardwareService {
     }
   }
 
-  async createServiceRequest(orderData) {
+  // Create Stripe embedded checkout session
+  async createCheckoutSession(sessionData) {
     try {
-      const requestData = {
-        short_description: `Hardware Replacement Order - ${orderData.items.length} item(s)`,
-        description: this.buildOrderDescription(orderData),
-        state: '1', // Open
-        priority: '3', // Moderate
-        requested_for: orderData.customer_info.user_id || 'guest',
-        u_order_total: orderData.total.toString(),
-        u_payment_status: 'paid',
-        u_payment_id: orderData.payment_intent_id
-      };
-
-      const response = await fetch(`/api/now/table/${this.requestTable}?sysparm_display_value=all`, {
-        method: "POST",
+      const response = await fetch(`${this.checkoutApiBase}/create-session`, {
+        method: 'POST',
         headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "X-UserToken": window.g_ck
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-UserToken': window.g_ck
         },
-        body: JSON.stringify(requestData)
+        body: JSON.stringify(sessionData)
       });
 
       if (!response.ok) {
-        throw new Error('Failed to create service request');
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to create checkout session');
       }
-
-      const { result } = await response.json();
-      return result;
+      return await response.json();
     } catch (error) {
-      console.error('Error creating service request:', error);
+      console.error('Error creating checkout session:', error);
       throw error;
     }
   }
 
-  buildOrderDescription(orderData) {
-    let description = `Hardware Replacement Order\n\n`;
-    description += `Customer Information:\n`;
-    description += `Name: ${orderData.customer_info.name}\n`;
-    description += `Email: ${orderData.customer_info.email}\n`;
-    description += `Phone: ${orderData.customer_info.phone}\n`;
-    description += `Address: ${orderData.customer_info.address}\n\n`;
-    
-    description += `Items Ordered:\n`;
-    orderData.items.forEach(item => {
-      description += `- ${item.name} (${item.model}) - Qty: ${item.quantity} - $${item.price} each\n`;
-    });
-    
-    description += `\nTotal Amount: $${orderData.total.toFixed(2)}\n`;
-    description += `Payment ID: ${orderData.payment_intent_id}\n`;
-    description += `Order Date: ${new Date().toLocaleString()}`;
-    
-    return description;
+  // Get checkout session status
+  async getSessionStatus(sessionId) {
+    try {
+      const response = await fetch(`${this.checkoutApiBase}/session-status?session_id=${sessionId}`, {
+        headers: {
+          'Accept': 'application/json',
+          'X-UserToken': window.g_ck
+        }
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to get session status');
+      }
+
+      return await response.json();
+    } catch (error) {
+      console.error('Error getting session status:', error);
+      throw error;
+    }
   }
 
+  // Build cart items for Stripe
+  buildStripeLineItems(cart) {
+    return cart.map(item => ({
+      name: item.name + (item.model ? ` (${item.model})` : ''),
+      price: parseFloat(item.price),
+      quantity: item.quantity
+    }));
+  }
+
+  // Build return URL for embedded checkout
+  buildReturnUrl() {
+    const baseUrl = window.location.origin + window.location.pathname;
+    return `${baseUrl}#success?session_id={CHECKOUT_SESSION_ID}`;
+  }
+
+  // Legacy method for backward compatibility (not used in embedded flow)
   async processPayment(paymentData) {
-    // In a real implementation, this would integrate with Stripe
-    // For now, we'll simulate a successful payment
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({
-          success: true,
-          payment_intent_id: 'pi_' + Math.random().toString(36).substr(2, 9),
-          amount: paymentData.amount
-        });
-      }, 2000);
-    });
+    console.warn('processPayment is deprecated - use createCheckoutSession instead');
+    return {
+      success: false,
+      error: 'Use embedded checkout flow instead'
+    };
+  }
+
+  // Legacy method for backward compatibility (not used in embedded flow)
+  async createServiceRequest(orderData) {
+    console.warn('createServiceRequest is handled automatically by session-status endpoint');
+    return {
+      error: 'Service request creation is handled automatically after payment completion'
+    };
   }
 }
